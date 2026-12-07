@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
+set -o nounset
 set -o pipefail
+
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 CONFIG_FILE="$SCRIPT_DIR/configuracion.conf"
 [[ -r "$CONFIG_FILE" ]] || { echo "ERROR: No se encuentra $CONFIG_FILE" >&2; exit 1; }
@@ -13,10 +15,12 @@ DIR_LOG="$DESTINO/logs"
 DIR_ESTADO="$DESTINO/estado_deteccion"
 INVENTARIO="$DIR_ESTADO/inventario.b64"
 PROGRESO="$DIR_ESTADO/progreso"
+COMPLETADO="$DIR_ESTADO/deteccion_completada"
 CACHE_HASH="$DIR_ESTADO/cache_hash.tsv"
 LOCK_FILE="$DESTINO/.organizador_v3.lock"
 LOG_DUP="$DIR_LOG/movimientos_duplicados.tsv"
 LOG_ORDEN="$DIR_LOG/movimientos_organizacion.tsv"
+HASH_OMITIDO="0000000000000000000000000000000000000000000000000000000000000000"
 
 error() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 aviso() { printf 'AVISO: %s\n' "$*" >&2; }
@@ -33,16 +37,14 @@ preparar_rutas() {
     [[ -z "$ANIO_FILTRO" || "$ANIO_FILTRO" =~ ^[0-9]{4}$ ]] || error "ANIO_FILTRO debe tener cuatro digitos"
     [[ "$USAR_CACHE_HASH" == 0 || "$USAR_CACHE_HASH" == 1 ]] || error "USAR_CACHE_HASH debe ser 0 o 1"
     ORIGEN_REAL=$(realpath -e -- "$ORIGEN") || error "No se pudo resolver ORIGEN"
-    # Resolver DESTINO sin crearlo dentro de ORIGEN.
-    DESTINO_PADRE=$(dirname -- "$DESTINO")
-    mkdir -p -- "$DESTINO_PADRE" || error "No se pudo crear el padre de DESTINO"
-    PADRE_REAL=$(realpath -e -- "$DESTINO_PADRE") || error "No se pudo resolver el padre de DESTINO"
-    DESTINO_REAL="$PADRE_REAL/$(basename -- "$DESTINO")"
+    # realpath -m resuelve componentes existentes/enlaces sin crear directorios.
+    DESTINO_REAL=$(realpath -m -- "$DESTINO") || error "No se pudo resolver DESTINO"
     [[ "$DESTINO_REAL" != "$ORIGEN_REAL" ]] || error "ORIGEN y DESTINO no pueden ser iguales"
     case "$DESTINO_REAL/" in "$ORIGEN_REAL/"*) error "DESTINO no puede estar dentro de ORIGEN";; esac
+    case "$ORIGEN_REAL/" in "$DESTINO_REAL/"*) error "DESTINO no puede contener ORIGEN";; esac
     mkdir -p -- "$DESTINO" "$DIR_REPORTES" "$DIR_DUP" "$DIR_LOG" "$DIR_ESTADO" || error "No se pudieron crear las carpetas"
     DESTINO_REAL=$(realpath -e -- "$DESTINO") || error "No se pudo resolver DESTINO"
-    case "$DESTINO_REAL/" in "$ORIGEN_REAL/"*) error "DESTINO no puede estar dentro de ORIGEN";; esac
+    case "$DESTINO_REAL/" in "$ORIGEN_REAL/"*) error "DESTINO resuelve dentro de ORIGEN";; esac
 }
 
 tomar_bloqueo() {
@@ -53,6 +55,7 @@ tomar_bloqueo() {
 codificar() { printf '%s' "$1" | base64 -w0; }
 decodificar() { printf '%s' "$1" | base64 -d; }
 hash_archivo() { sha256sum -- "$1" | awk '{print $1}'; }
+firma_archivo() { stat -c '%s:%y:%z:%i' -- "$1" 2>/dev/null; }
 
 es_archivo_admitido() {
     local f="$1" ext="${1##*.}" e
@@ -62,12 +65,10 @@ es_archivo_admitido() {
 }
 
 obtener_fecha_archivo() {
-    local f="$1" tag val d y m rel
+    local f="$1" tag val d rel
     while IFS=$'\t' read -r tag val; do
         if [[ "$val" =~ ^[0-9]{4}:[0-9]{2}:[0-9]{2} ]]; then
-            d="${val//:/-}"
-            d="${d:0:10}_${val:11:8}"
-            d="${d//:/-}"
+            d="${val:0:4}-${val:5:2}-${val:8:2}_${val:11:2}-${val:14:2}-${val:17:2}"
             if date -d "${d//_/ }" '+%Y-%m-%d_%H-%M-%S' >/dev/null 2>&1; then
                 printf '%s|exif:%s\n' "$d" "$tag"; return 0
             fi
@@ -80,4 +81,41 @@ obtener_fecha_archivo() {
     d=$(date -r "$f" '+%Y-%m-%d_%H-%M-%S' 2>/dev/null) || return 1
     [[ "$d" =~ ^(19[0-9]{2}|20[0-9]{2})- ]] || return 1
     printf '%s|modificacion\n' "$d"
+}
+
+# Devuelve el destino registrado para una ruta original, si existe.
+buscar_destino_log() {
+    local log="$1" tipo_buscado="$2" ruta64="$3" tipo h p64 d64
+    [[ -f "$log" ]] || return 1
+    while IFS=$'\t' read -r tipo h p64 d64; do
+        if [[ "$tipo" == "$tipo_buscado" && "$p64" == "$ruta64" && -n "$d64" ]]; then
+            printf '%s' "$d64"
+            return 0
+        fi
+    done < "$log"
+    return 1
+}
+
+# Recupera un PEND si el destino existe, el origen ya no existe y el hash coincide.
+recuperar_pendientes() {
+    local log="$1" final_tipo="$2" tipo h p64 d64 src dst got
+    [[ -f "$log" ]] || return 0
+    local -A terminados=()
+    while IFS=$'\t' read -r tipo h p64 d64; do
+        [[ "$tipo" == "$final_tipo" ]] && terminados["$p64"]=1
+    done < "$log"
+    while IFS=$'\t' read -r tipo h p64 d64; do
+        [[ "$tipo" == "PEND" && -n "$p64" && -n "$d64" ]] || continue
+        [[ -n "${terminados[$p64]:-}" ]] && continue
+        src=$(decodificar "$p64") || continue
+        dst=$(decodificar "$d64") || continue
+        if [[ ! -e "$src" && -f "$dst" ]]; then
+            got=$(hash_archivo "$dst") || got=""
+            if [[ "$got" == "$h" ]]; then
+                printf '%s\t%s\t%s\t%s\n' "$final_tipo" "$h" "$p64" "$d64" >> "$log"
+                terminados["$p64"]=1
+                info "Recuperado movimiento pendiente: $dst"
+            fi
+        fi
+    done < "$log"
 }

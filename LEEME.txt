@@ -1,45 +1,187 @@
-ORGANIZADOR DE FOTOS 3.3
+ORGANIZADOR DE FOTOS Y VIDEOS - VERSION 3.4
+================================================
 
-CAMBIOS
-- Deteccion por lotes reanudables.
-- El inventario de rutas se crea una sola vez.
-- SHA-256 se calcula durante la deteccion; no se invoca ExifTool en esta fase.
-- Los duplicados se detectan entre lotes mediante el manifiesto global.
-- Cache de hashes validada por ruta, tamaño, mtime e inode.
-- Las fechas se consultan en el script 3, solo para archivos unicos.
-- El script 2 y el 3 registran PEND antes del movimiento y el registro final despues de verificar.
-- El script 4 comprueba también los keepers de los duplicados.
+1. FUNCIONALIDAD
+----------------
+Este conjunto de scripts organiza fotografías y videos en Linux, detecta
+duplicados mediante SHA-256, permite mover duplicados a una carpeta separada
+y verifica la integridad de los archivos.
 
-CONFIGURACION
-Editar configuracion.conf:
-  ORIGEN, DESTINO
-  LIMITE_LOTE=1000 (0 procesa todos los pendientes)
-  USAR_CACHE_HASH=1
+Está dividido en cuatro procesos independientes:
 
-USO
-1) Iniciar o continuar:
+1_detectar_duplicados.sh
+  - Recorre ORIGEN e inventaría los archivos con extensiones configuradas.
+  - Calcula SHA-256 real para cada archivo.
+  - Detecta duplicados incluso cuando aparecen en lotes diferentes.
+  - Guarda inventario, progreso, manifiesto y caché de hashes.
+  - Permite continuar un lote interrumpido y consultar el estado.
+  - Impide repetir accidentalmente una detección ya finalizada.
+
+2_mover_duplicados.sh
+  - Comprueba el hash del duplicado y de su archivo keeper.
+  - Mueve duplicados a DESTINO/Duplicados.
+  - Evita sobrescribir archivos con el mismo nombre.
+  - Registra cada operación antes y después del movimiento.
+  - Intenta recuperar movimientos que quedaron registrados como PEND.
+  - En modo DRY_RUN no modifica logs ni intenta recuperar movimientos.
+
+3_organizar_fotos.sh
+  - Organiza los archivos únicos por año y mes.
+  - Prioriza fechas EXIF/metadata; luego busca año/mes en la ruta
+    de origen y finalmente utiliza la fecha de modificación.
+  - Conserva la extensión original en minúsculas.
+  - Evita sobrescrituras agregando sufijos.
+  - Permite filtrar un año mediante ANIO_FILTRO.
+  - Registra y recupera operaciones pendientes.
+  - En modo DRY_RUN no modifica logs ni intenta recuperar movimientos.
+
+4_verificar_integridad.sh
+  - Calcula nuevamente SHA-256 de los archivos en su ubicación actual.
+  - Comprueba los duplicados movidos y los archivos organizados.
+  - Verifica también el keeper de cada duplicado.
+  - Genera DESTINO/reportes/integridad.txt.
+
+2. REQUISITOS
+-------------
+- Linux con Bash 4 o superior.
+- GNU coreutils: realpath, stat, date, sha256sum, base64, etc.
+- find, awk, flock.
+- ExifTool (comando: exiftool), necesario para organizar por metadata.
+- Permisos de lectura en ORIGEN y escritura en DESTINO.
+
+3. INSTALACION
+--------------
+1. Descomprimir todos los archivos en una misma carpeta.
+2. Editar configuracion.conf y revisar ORIGEN y DESTINO.
+3. Verificar que DESTINO no esté dentro de ORIGEN ni sea el propio ORIGEN.
+4. Dar permisos de ejecución:
+
+   chmod +x 1_detectar_duplicados.sh 2_mover_duplicados.sh \
+     3_organizar_fotos.sh 4_verificar_integridad.sh
+
+Los scripts deben permanecer junto a comun.sh y configuracion.conf.
+
+4. CONFIGURACION
+----------------
+En configuracion.conf:
+
+ORIGEN
+  Carpeta que contiene las fotografías y videos originales.
+
+DESTINO
+  Carpeta donde se guardará el manifiesto, reportes, logs, duplicados
+  y archivos organizados.
+
+LIMITE_LOTE
+  Máximo de archivos procesados por ejecución en los procesos 1, 2 y 3.
+  1000 = hasta mil archivos por ejecución.
+  0 = todos los pendientes en una ejecución.
+  Para continuar, volver a ejecutar el mismo script.
+
+ANIO_FILTRO
+  Vacío = todos los años.
+  Ejemplo: "2022" = organizar solamente archivos de 2022.
+  El filtro se aplica al organizar, no al detectar duplicados.
+
+USAR_CACHE_HASH
+  1 = reutilizar hashes si tamaño, mtime, ctime e inode coinciden.
+  0 = recalcular todos los hashes en cada detección.
+  Si hay dudas sobre cambios externos en los archivos, usar 0.
+
+EXTENSIONES
+  Lista de extensiones que serán incluidas en el inventario.
+
+5. ORDEN DE USO RECOMENDADO
+---------------------------
+Primero realizar una copia de seguridad de los archivos importantes.
+
+Desde la carpeta donde están los scripts:
+
+A. Detectar duplicados:
    ./1_detectar_duplicados.sh
-   Repetir el comando hasta que indique "Deteccion finalizada".
 
-2) Consultar progreso:
+   Si LIMITE_LOTE=1000, repetir el comando hasta que informe:
+   "Detección finalizada".
+
+   Consultar progreso:
    ./1_detectar_duplicados.sh --estado
 
-3) Reiniciar deteccion desde cero:
-   ./1_detectar_duplicados.sh --reiniciar
-   Esto elimina manifiesto, inventario y progreso de deteccion. No elimina medios.
-
-4) Revisar el manifiesto y los informes. Luego:
+B. Simular movimientos antes de ejecutarlos:
    DRY_RUN=1 ./2_mover_duplicados.sh
+
+C. Mover duplicados:
+   ./2_mover_duplicados.sh
+
+   Repetir para continuar con los lotes pendientes.
+
+D. Simular organización:
    DRY_RUN=1 ./3_organizar_fotos.sh
 
-5) Si la simulacion es correcta, ejecutar los scripts sin DRY_RUN.
-6) Verificar:
+E. Organizar archivos únicos:
+   ./3_organizar_fotos.sh
+
+   Repetir para continuar con los lotes pendientes.
+
+F. Verificar integridad:
    ./4_verificar_integridad.sh
 
-IMPORTANTE
-- La deteccion no mueve ni elimina archivos.
-- El manifiesto y el estado de lotes se guardan en DESTINO.
-- No cambiar ORIGEN/DESTINO mientras una deteccion esté en curso.
-- No usar --reiniciar si se desea conservar el progreso actual.
-- La caché es una optimización, no sustituye la verificación SHA-256 previa a mover.
-- Hacer copia de seguridad antes de movimientos reales.
+El informe detallado queda en:
+   DESTINO/reportes/integridad.txt
+
+6. REINICIAR UNA DETECCION
+--------------------------
+Para descartar el inventario, el progreso y el manifiesto de una detección
+y comenzar desde cero:
+
+   ./1_detectar_duplicados.sh --reiniciar
+   ./1_detectar_duplicados.sh
+
+La caché se conserva, pero cada entrada se vuelve a validar por su firma.
+Para forzar un recálculo completo, configurar USAR_CACHE_HASH=0.
+
+ATENCION:
+- No usar --reiniciar después de haber movido u organizado archivos, salvo
+  que se comprenda que el manifiesto y los registros anteriores dejan de
+  representar el estado de la colección.
+- No borrar manualmente DESTINO/logs, DESTINO/estado_deteccion ni el manifiesto
+  mientras el proceso esté en uso.
+
+7. ESTRUCTURA GENERADA
+---------------------
+DESTINO/
+  indice_archivos.tsv
+  Duplicados/
+  reportes/
+    integridad.txt
+  logs/
+    movimientos_duplicados.tsv
+    movimientos_organizacion.tsv
+  estado_deteccion/
+    inventario.b64
+    progreso
+    deteccion_completada
+    cache_hash.tsv
+
+8. SEGURIDAD Y LIMITACIONES
+---------------------------
+- Ejecutar primero las simulaciones DRY_RUN=1.
+- Los movimientos no sustituyen una copia de seguridad.
+- No se borran duplicados: se mueven a DESTINO/Duplicados.
+- SHA-256 permite comparar contenido, pero no reemplaza una copia de
+  seguridad ni protege contra fallos físicos del disco.
+- La recuperación automática de PEND se aplica cuando el origen ya no existe,
+  el destino existe y su hash coincide. Si ambos existen o ninguno existe,
+  revisar los logs y resolver manualmente.
+- No desconectar discos ni interrumpir el equipo durante los movimientos.
+- El bloqueo evita dos ejecuciones simultáneas del organizador.
+- ExifTool es obligatorio para el script 3. El detector y los demás procesos
+  no necesitan ExifTool.
+- La detección inventaría archivos al inicio. Los archivos añadidos al origen
+  después de crear el inventario no se incluirán hasta reiniciar la detección.
+
+9. NOTA SOBRE PRUEBAS
+---------------------
+La versión debe validarse primero en una carpeta de prueba con copias de
+archivos. La validación sintáctica no garantiza el comportamiento en todos
+los sistemas de archivos, especialmente NTFS montado en Linux, enlaces
+simbólicos, permisos y desconexiones inesperadas.
