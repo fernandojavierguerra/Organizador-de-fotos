@@ -67,9 +67,9 @@ es_archivo_admitido() {
 obtener_fecha_archivo() {
     local f="$1" tag val d rel
     while IFS=$'\t' read -r tag val; do
-        if [[ "$val" =~ ^[0-9]{4}:[0-9]{2}:[0-9]{2} ]]; then
+        if [[ "$val" =~ ^[0-9]{4}:[0-9]{2}:[0-9]{2}_[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]]; then
             d="${val:0:4}-${val:5:2}-${val:8:2}_${val:11:2}-${val:14:2}-${val:17:2}"
-            if date -d "${d//_/ }" '+%Y-%m-%d_%H-%M-%S' >/dev/null 2>&1; then
+            if date -d "${val:0:4}-${val:5:2}-${val:8:2} ${val:11:2}:${val:14:2}:${val:17:2}" >/dev/null 2>&1; then
                 printf '%s|exif:%s\n' "$d" "$tag"; return 0
             fi
         fi
