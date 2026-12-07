@@ -14,8 +14,9 @@ done < "$LOG_ORDEN"
 ordenados=0 errores=0
 declare -A destinos_planificados=()
 while IFS=$'\t' read -r h p64 k64 estado fecha_info; do
-    [[ "$h" =~ ^[a-fA-F0-9]{64}$ && "$estado" == "UNICO" ]] || continue
-    [[ -n "${ya_organizados[$p64]:-}" ]] && continue
+    actual=$(hash_archivo "$src") || actual=""
+    [[ "$h" == "0000000000000000000000000000000000000000000000000000000000000000" || "$actual" == "$h" ]] || { aviso "El archivo cambió: $src"; ((errores+=1)); continue; }
+    [[ "$h" == "0000000000000000000000000000000000000000000000000000000000000000" ]] && h="$actual"
     src=$(decodificar "$p64") || { ((errores+=1)); continue; }
     [[ -f "$src" ]] || { aviso "No se encuentra: $src"; ((errores+=1)); continue; }
     actual=$(hash_archivo "$src") || actual=""
