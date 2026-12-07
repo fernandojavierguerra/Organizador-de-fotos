@@ -1,0 +1,45 @@
+ORGANIZADOR DE FOTOS 3.3
+
+CAMBIOS
+- Deteccion por lotes reanudables.
+- El inventario de rutas se crea una sola vez.
+- SHA-256 se calcula durante la deteccion; no se invoca ExifTool en esta fase.
+- Los duplicados se detectan entre lotes mediante el manifiesto global.
+- Cache de hashes validada por ruta, tamaño, mtime e inode.
+- Las fechas se consultan en el script 3, solo para archivos unicos.
+- El script 2 y el 3 registran PEND antes del movimiento y el registro final despues de verificar.
+- El script 4 comprueba también los keepers de los duplicados.
+
+CONFIGURACION
+Editar configuracion.conf:
+  ORIGEN, DESTINO
+  LIMITE_LOTE=1000 (0 procesa todos los pendientes)
+  USAR_CACHE_HASH=1
+
+USO
+1) Iniciar o continuar:
+   ./1_detectar_duplicados.sh
+   Repetir el comando hasta que indique "Deteccion finalizada".
+
+2) Consultar progreso:
+   ./1_detectar_duplicados.sh --estado
+
+3) Reiniciar deteccion desde cero:
+   ./1_detectar_duplicados.sh --reiniciar
+   Esto elimina manifiesto, inventario y progreso de deteccion. No elimina medios.
+
+4) Revisar el manifiesto y los informes. Luego:
+   DRY_RUN=1 ./2_mover_duplicados.sh
+   DRY_RUN=1 ./3_organizar_fotos.sh
+
+5) Si la simulacion es correcta, ejecutar los scripts sin DRY_RUN.
+6) Verificar:
+   ./4_verificar_integridad.sh
+
+IMPORTANTE
+- La deteccion no mueve ni elimina archivos.
+- El manifiesto y el estado de lotes se guardan en DESTINO.
+- No cambiar ORIGEN/DESTINO mientras una deteccion esté en curso.
+- No usar --reiniciar si se desea conservar el progreso actual.
+- La caché es una optimización, no sustituye la verificación SHA-256 previa a mover.
+- Hacer copia de seguridad antes de movimientos reales.
